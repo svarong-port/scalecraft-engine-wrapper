@@ -1,0 +1,3 @@
+GENERATOR_SECRET=change-me-shared-with-the-web-app
+WEBHOOK_SECRET=change-me-shared-with-the-web-app
+MAX_CONCURRENT=3
