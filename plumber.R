@@ -166,8 +166,9 @@ function(req, res) {
   if (!spec$provider %in% c("openai", "anthropic")) return(bad("Unsupported provider"))
   host <- tryCatch({ u <- curl::curl_parse_url(spec$webhookUrl); if (u$scheme %in% c("http", "https")) tolower(u$host) else NA_character_ }, error = function(e) NA_character_)
   if (is.na(host) || !(host %in% tolower(ALLOWED_HOSTS))) return(bad("Result address is not allowed"))
+  # One total for everything not finished (waiting or running), so a quick burst cannot slip past the cap.
   statuses <- vapply(ls(jobs), function(i) jobs[[i]]$status, "")
-  if (sum(statuses == "queued") >= MAX_QUEUE && sum(statuses == "running") >= MAX_CONCURRENT) return(bad("The generator is busy. Please try again shortly.", 429))
+  if (sum(statuses %in% c("queued", "running")) >= MAX_CONCURRENT + MAX_QUEUE) return(bad("The generator is busy. Please try again shortly.", 429))
   if (!is.data.frame(spec$aspects) || nrow(spec$aspects) < 2) return(bad("At least two aspects are required"))
   # examples arrive as a list-column; normalise
   if (is.null(spec$aspects$examples)) spec$aspects$examples <- replicate(nrow(spec$aspects), character(0), simplify = FALSE)

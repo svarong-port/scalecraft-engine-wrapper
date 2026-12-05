@@ -68,7 +68,7 @@ export function startStub({ port = 0, secret, webhookSecret, delayMs = 1500, all
       let spec; try { spec = JSON.parse(raw); } catch { return send(400, { error: "bad json" }); }
       if (!Array.isArray(spec.aspects) || spec.aspects.length < 2) return send(400, { error: "At least two aspects are required" });
       if (!allowedWebhook(spec.webhookUrl)) return send(400, { error: "Result address is not allowed" });
-      if (queued().length >= maxQueue && running() >= maxConcurrent) return send(429, { error: "The generator is busy. Please try again shortly." });
+      if (queued().length + running() >= maxConcurrent + maxQueue) return send(429, { error: "The generator is busy. Please try again shortly." });
       const jobId = randomUUID();
       jobs.set(jobId, { status: "queued", spec, timer: null, created: Date.now() });
       pump();

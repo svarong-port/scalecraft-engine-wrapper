@@ -9,6 +9,7 @@ import { startStub } from "../stub/server.mjs";
 const SECRET = process.env.GENERATOR_SECRET ?? "svc-secret";
 const WEBHOOK = process.env.WEBHOOK_SECRET ?? "hook-secret";
 let base = process.env.SERVICE_URL, stub;
+const HOOK_HOST = process.env.CONTRACT_HOOK_HOST ?? "127.0.0.1"; // set when the service runs in a container that must reach this test
 const received = [];
 let hookUrl, hookServer;
 
@@ -25,8 +26,8 @@ test.before(async () => {
     received.push({ raw, headers: rq.headers });
     rs.writeHead(200); rs.end("ok");
   });
-  await new Promise((r) => hookServer.listen(0, "127.0.0.1", r));
-  hookUrl = `http://127.0.0.1:${hookServer.address().port}/hook`;
+  await new Promise((r) => hookServer.listen(0, process.env.CONTRACT_HOOK_HOST ? "0.0.0.0" : "127.0.0.1", r));
+  hookUrl = `http://${HOOK_HOST}:${hookServer.address().port}/hook`;
 });
 test.after(async () => { process.stdout.write = realWrite.out; process.stderr.write = realWrite.err; hookServer.close(); await stub?.close(); });
 
