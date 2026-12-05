@@ -10,7 +10,7 @@ ARG MAMBA_DOCKERFILE_ACTIVATE=1
 RUN Rscript -e 'options(repos=c(laralee="https://laralee.r-universe.dev", CRAN="https://cloud.r-project.org")); install.packages("AIGENIE")'
 WORKDIR /home/mambauser/app
 COPY --chown=$MAMBA_USER:$MAMBA_USER plumber.R run.R ./
-ENV PORT=7860 MAX_CONCURRENT=3
+ENV PORT=7860 MAX_CONCURRENT=2
 EXPOSE 7860
 # GENERATOR_SECRET and WEBHOOK_SECRET come from Space secrets. No API keys are stored: users' keys arrive per job and are dropped when the job ends.
 CMD ["micromamba", "run", "-n", "base", "Rscript", "run.R"]

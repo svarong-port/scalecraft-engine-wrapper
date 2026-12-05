@@ -16,19 +16,25 @@ suppressMessages({ library(plumber); library(jsonlite); library(digest); library
 
 SERVICE_SECRET <- Sys.getenv("GENERATOR_SECRET")
 WEBHOOK_SECRET <- Sys.getenv("WEBHOOK_SECRET")
-MAX_CONCURRENT <- as.integer(Sys.getenv("MAX_CONCURRENT", "3"))
+MAX_CONCURRENT <- as.integer(Sys.getenv("MAX_CONCURRENT", "2"))
+MAX_QUEUE      <- as.integer(Sys.getenv("MAX_QUEUE", "20"))
+MAX_BODY_BYTES <- as.integer(Sys.getenv("MAX_BODY_BYTES", "200000"))
+# Results may only be reported to these hosts (comma separated). Fails closed: no list, no start.
+ALLOWED_HOSTS  <- trimws(strsplit(Sys.getenv("WEBHOOK_ALLOWED_HOSTS"), ",")[[1]])
+ALLOWED_HOSTS  <- ALLOWED_HOSTS[nzchar(ALLOWED_HOSTS)]
 JOB_TIMEOUT    <- as.numeric(Sys.getenv("JOB_TIMEOUT_SECONDS", "900"))
 STUB           <- identical(Sys.getenv("AIGENIE_STUB"), "true")  # canned items, for tests of this file
 if (!nzchar(SERVICE_SECRET) || !nzchar(WEBHOOK_SECRET)) stop("GENERATOR_SECRET and WEBHOOK_SECRET must be set.")
+if (length(ALLOWED_HOSTS) == 0) stop("WEBHOOK_ALLOWED_HOSTS must list the host(s) results may be sent to.")
 
 jobs <- new.env()  # id -> list(status, spec, proc, started)
 
-new_id <- function() { con <- file("/dev/urandom", "rb"); on.exit(close(con)); paste(as.character(readBin(con, "raw", 16)), collapse = "") }
+new_id <- function() { con <- file("/dev/urandom", open = "rb", raw = TRUE); on.exit(close(con)); paste(as.character(readBin(con, "raw", 16)), collapse = "") }
 redact <- function(msg, key) if (nzchar(key)) gsub(key, "[redacted]", msg, fixed = TRUE) else msg
 
 # ---- the AIGENIE call (runs inside the forked worker) -------------------------------------------
 run_aigenie <- function(spec) {
-  if (STUB) { Sys.sleep(1); return(do.call(rbind, lapply(spec$aspects$name, function(a)
+  if (STUB) { if (startsWith(spec$apiKey, "HOLD-")) Sys.sleep(600); if (startsWith(spec$apiKey, "FAIL")) stop("The provider rejected the API key."); Sys.sleep(1); return(do.call(rbind, lapply(spec$aspects$name, function(a)
     data.frame(statement = paste("Stub item about", a), attribute = tolower(a), stringsAsFactors = FALSE)))) }
   suppressMessages(library(AIGENIE))
   type <- trimws(spec$constructName)
@@ -68,7 +74,7 @@ post_webhook <- function(url, payload) {
   body <- toJSON(payload, auto_unbox = TRUE, null = "null")
   ts <- as.character(floor(as.numeric(Sys.time())))
   sig <- digest::hmac(WEBHOOK_SECRET, paste0(ts, ".", body), "sha256", serialize = FALSE)
-  h <- new_handle(post = TRUE, postfields = charToRaw(as.character(body)), timeout = 30)
+  h <- new_handle(post = TRUE, postfields = charToRaw(as.character(body)), timeout = 30, followlocation = FALSE)
   handle_setheaders(h, "content-type" = "application/json", "x-sc-timestamp" = ts, "x-sc-signature" = sig)
   # Retry with backoff: a lost webhook would leave the run in progress until the web app expires it.
   for (attempt in 1:4) {
@@ -140,7 +146,9 @@ later::later(tick, 1)
 #* @filter auth
 function(req, res) {
   given <- req$HTTP_X_SERVICE_SECRET
-  if (is.null(given) || !identical(as.character(given), SERVICE_SECRET)) { res$status <- 401; return(list(error = "unauthorized")) }
+  # Compare hashes so the check does not leak how many leading characters were right.
+  h <- function(x) digest::digest(as.character(x), algo = "sha256", serialize = FALSE)
+  if (is.null(given) || !identical(h(given), h(SERVICE_SECRET))) { res$status <- 401; return(list(error = "unauthorized")) }
   plumber::forward()
 }
 
@@ -151,10 +159,15 @@ function() list(status = "ok")
 #* @post /jobs
 #* @serializer json list(auto_unbox = TRUE)
 function(req, res) {
+  bad <- function(msg, code = 400) { res$status <- code; list(error = msg) }
+  if (nchar(req$postBody, type = "bytes") > MAX_BODY_BYTES) return(bad("Request too large", 413))
   spec <- tryCatch(fromJSON(req$postBody, simplifyVector = TRUE, simplifyDataFrame = TRUE), error = function(e) NULL)
-  bad <- function(msg) { res$status <- 400; list(error = msg) }
   if (is.null(spec) || is.null(spec$runId) || is.null(spec$webhookUrl) || is.null(spec$apiKey)) return(bad("Missing fields"))
   if (!spec$provider %in% c("openai", "anthropic")) return(bad("Unsupported provider"))
+  host <- tryCatch({ u <- curl::curl_parse_url(spec$webhookUrl); if (u$scheme %in% c("http", "https")) tolower(u$host) else NA_character_ }, error = function(e) NA_character_)
+  if (is.na(host) || !(host %in% tolower(ALLOWED_HOSTS))) return(bad("Result address is not allowed"))
+  statuses <- vapply(ls(jobs), function(i) jobs[[i]]$status, "")
+  if (sum(statuses == "queued") >= MAX_QUEUE && sum(statuses == "running") >= MAX_CONCURRENT) return(bad("The generator is busy. Please try again shortly.", 429))
   if (!is.data.frame(spec$aspects) || nrow(spec$aspects) < 2) return(bad("At least two aspects are required"))
   # examples arrive as a list-column; normalise
   if (is.null(spec$aspects$examples)) spec$aspects$examples <- replicate(nrow(spec$aspects), character(0), simplify = FALSE)

@@ -12,8 +12,14 @@ let base = process.env.SERVICE_URL, stub;
 const received = [];
 let hookUrl, hookServer;
 
+const logs = [];
+const realWrite = { out: process.stdout.write.bind(process.stdout), err: process.stderr.write.bind(process.stderr) };
 test.before(async () => {
-  if (!base) { stub = await startStub({ secret: SECRET, webhookSecret: WEBHOOK, delayMs: 400 }); base = `http://127.0.0.1:${stub.port}`; }
+  for (const k of ["out", "err"]) process[k === "out" ? "stdout" : "stderr"].write = (chunk, ...a) => { logs.push(String(chunk)); return realWrite[k](chunk, ...a); };
+  if (!base) {
+    stub = await startStub({ secret: SECRET, webhookSecret: WEBHOOK, delayMs: 400, allowedHosts: ["127.0.0.1"], maxConcurrent: 2, maxQueue: 2, maxBodyBytes: 20_000 });
+    base = `http://127.0.0.1:${stub.port}`;
+  }
   hookServer = http.createServer(async (rq, rs) => {
     let raw = ""; for await (const c of rq) raw += c;
     received.push({ raw, headers: rq.headers });
@@ -22,7 +28,7 @@ test.before(async () => {
   await new Promise((r) => hookServer.listen(0, "127.0.0.1", r));
   hookUrl = `http://127.0.0.1:${hookServer.address().port}/hook`;
 });
-test.after(async () => { hookServer.close(); await stub?.close(); });
+test.after(async () => { process.stdout.write = realWrite.out; process.stderr.write = realWrite.err; hookServer.close(); await stub?.close(); });
 
 const spec = (over = {}) => ({
   runId: "run-" + Math.random().toString(36).slice(2), provider: "openai", model: "gpt-4o", apiKey: "sk-test-123456789",
@@ -73,4 +79,46 @@ test("cancel stops the job and no webhook is sent", async () => {
 
 test("unknown job id is 404", async () => {
   assert.equal((await call("GET", "/jobs/nope")).status, 404);
+});
+
+// ---- hardening -------------------------------------------------------------------------------
+test("refuses a result address on a host that is not allowed", async () => {
+  for (const bad of ["http://evil.example/hook", "http://169.254.169.254/latest", "file:///etc/passwd", "not a url"]) {
+    const r = await call("POST", "/jobs", spec({ webhookUrl: bad }));
+    assert.equal(r.status, 400, bad);
+  }
+});
+
+test("refuses oversized requests", async () => {
+  const r = await call("POST", "/jobs", spec({ operationalDefinition: "x".repeat(60_000) }));
+  assert.equal(r.status, 413);
+});
+
+test("a long-running job holds a slot; extra jobs queue; beyond the queue cap is refused", { skip: process.env.SERVICE_URL && !process.env.CONTRACT_QUEUE_CAP }, async () => {
+  const cap = Number(process.env.CONTRACT_QUEUE_CAP ?? 2), conc = Number(process.env.CONTRACT_CONCURRENCY ?? 2);
+  const ids = [];
+  for (let i = 0; i < conc + cap; i++) {
+    const r = await call("POST", "/jobs", spec({ apiKey: "HOLD-slot-" + i }));
+    assert.equal(r.status, 202, `job ${i}`);
+    ids.push((await r.json()).jobId);
+  }
+  const over = await call("POST", "/jobs", spec());
+  assert.equal(over.status, 429);
+  assert.ok(["queued", "running"].includes((await (await call("GET", `/jobs/${ids[ids.length - 1]}`)).json()).status));
+  for (const id of ids) await call("DELETE", `/jobs/${id}`);
+});
+
+test("never writes an API key to logs or responses", async () => {
+  const KEY = "sk-never-log-this-ABCDEFGH-" + Math.random().toString(36).slice(2);
+  const s = spec({ apiKey: KEY });
+  const r = await call("POST", "/jobs", s);
+  const text = await r.text();
+  assert.ok(!text.includes(KEY));
+  await waitFor(() => received.find((x) => JSON.parse(x.raw).runId === s.runId));
+  assert.ok(!received.some((x) => x.raw.includes(KEY)));
+  const f = spec({ apiKey: "FAIL-" + KEY });
+  await call("POST", "/jobs", f);
+  await waitFor(() => received.find((x) => JSON.parse(x.raw).runId === f.runId));
+  assert.ok(!received.some((x) => x.raw.includes(KEY)));
+  assert.ok(!logs.join("").includes(KEY), "key found in process output");
 });

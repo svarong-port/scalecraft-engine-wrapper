@@ -27,3 +27,16 @@ npm test                                 # contract tests against the stub; SERV
 ```
 API keys are never stored: they arrive in the job body, live in memory for the job, and are dropped when it ends.
 Notes: AIGENIE needs at least two aspects; it lowercases aspect names (the web app matches case-insensitively).
+
+## Settings (environment variables)
+| Name | Meaning | Default |
+|---|---|---|
+| `GENERATOR_SECRET` | shared secret every request must carry | required |
+| `WEBHOOK_SECRET` | signs the result webhook | required |
+| `WEBHOOK_ALLOWED_HOSTS` | comma-separated hosts results may be sent to; the service refuses to start without it | required |
+| `MAX_CONCURRENT` | runs written at the same time | 2 |
+| `MAX_QUEUE` | jobs allowed to wait; beyond this new jobs get 429 | 20 |
+| `MAX_BODY_BYTES` | largest accepted job request; beyond this 413 | 200000 |
+| `JOB_TIMEOUT_SECONDS` | a job running longer is stopped | 900 |
+
+Memory (measured with real OpenAI runs): about 140 MB idle, about 710 MB at peak with two 30-item runs at once.
